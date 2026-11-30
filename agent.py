@@ -1,10 +1,11 @@
 """Anticipatory Commerce agent (Techfest IIT Bombay 2026-27, Challenge 1).
 
 Streams shopper requests one word at a time, maintains an incremental
-filter state with mid-request correction handling and English/Hinglish
-normalization, enforces a tunable early-search budget, and commits early
-only when a product is uniquely identified and stable.
+filter state with mid-request correction, negation, price-range, and
+English/Hinglish normalization, enforces a tunable early-search budget,
+and commits early only when a product is uniquely identified and stable.
 """
+from difflib import SequenceMatcher
 import re
 from search import load_catalogue
 
@@ -235,16 +236,27 @@ NUMBER_WORDS = {
 }
 
 HUNDRED_WORDS = {"hundred", "sau"}
-THOUSAND_WORDS = {"thousand", "hazaar", "hazar"}
+THOUSAND_WORDS = {"thousand", "hazaar", "hazar", "k"}
 FRAC_PREFIX_OFFSETS = {"saadhe": 0.5, "sadhe": 0.5, "sawa": 0.25, "paune": -0.25}
 DIRECT_FRAC_WORDS = {"dedh": 1.5, "dhai": 2.5}
 
-PRICE_PREFIX_CUES = {
+PRICE_MAX_PREFIX_CUES = {
     "under", "below", "within", "max", "budget", "rs", "rs.", "around",
     "less", "than", "more", "to", "up", "upto",
 }
+PRICE_MIN_PREFIX_CUES = {"above", "over", "min", "minimum", "exceeding", "beyond", "between"}
+PRICE_PREFIX_CUES = PRICE_MAX_PREFIX_CUES | PRICE_MIN_PREFIX_CUES
 PRICE_POSTFIX_CUES = {"tak", "andar", "kam", "rupees", "rupaye", "inr"}
 SIZE_CUES = {"size", "uk", "waist", "number"}
+
+ANY_FIELD_RESET = {
+    "brand": ("brand",),
+    "colour": ("colour",),
+    "color": ("colour",),
+    "size": ("size",),
+    "budget": ("max_price", "min_price"),
+    "price": ("max_price", "min_price"),
+}
 
 CORRECTION_WORDS = {
     "oops", "sorry", "wait", "no", "actually", "nahi", "matlab",
@@ -259,16 +271,33 @@ PENDING_MODIFIERS = (
     | THOUSAND_WORDS
     | set(FRAC_PREFIX_OFFSETS)
     | set(DIRECT_FRAC_WORDS)
-    | {"make", "that", "it", "i", "extra", "double", "navy", "olive", "running",
+    | {"make", "that", "it", "i", "any", "extra", "double", "navy", "olive", "running",
        "jogging", "casual", "track", "hooded", "wrist", "bag", "pair", "of",
        "not", "or", "by", "from", "only", "in", "ke", "se", "aur", "ek", "oh", "and"}
 )
 CLOSING_CUES = {
     "for", "if", "nothing", "need", "as", "please", "thanks", "thank",
     "chahiye", "milega", "hai", "kya", "office", "gym", "wedding", "gift",
-    "brother", "dad", "flashy", "week", "dikhao", "na",
+    "brother", "dad", "flashy", "week", "dikhao", "na", "fine",
 }
 
+# Common non-attribute English/Hinglish words excluded from typo fuzzy matching
+NON_ATTRIBUTE_WORDS = {
+    "have", "want", "need", "show", "find", "look", "looking", "like", "just",
+    "very", "good", "best", "nice", "only", "with", "from", "this", "that",
+    "they", "them", "what", "when", "where", "which", "will", "would", "could",
+    "should", "please", "thanks", "thank", "sorry", "actually", "really", "maybe",
+    "around", "about", "under", "below", "above", "within", "between", "more",
+    "less", "than", "make", "mean", "meant", "wait", "oops", "short", "long",
+    "light", "dark", "heavy", "soft", "hard", "work", "office", "gift", "wedding",
+    "brother", "sister", "father", "mother", "friend", "week", "today", "flashy",
+    "nothing", "thing", "fine", "size", "brand", "budget", "price", "colour",
+    "color", "waist", "number", "chahiye", "milega", "dikhao", "bhaiya", "mujhe",
+    "mere", "liye", "aapke", "paas", "wala", "matlab", "nahi", "saadhe", "hazaar",
+    "rupees", "rupaye", "dont", "don't", "except", "without", "over", "least",
+}
+
+# Size compatibility schemas (grounded in catalogue.csv's 16 categories)
 NUMERIC_SHOE_SIZES = {"6", "7", "8", "9", "10", "11"}
 NUMERIC_WAIST_SIZES = {"28", "30", "32", "34", "36"}
 CLOTHING_SIZES = {"XS", "S", "M", "L", "XL", "XXL"}
@@ -277,15 +306,15 @@ WAIST_CATEGORIES = {"jeans"}
 UNSIZED_CATEGORIES = {"backpacks", "caps", "headphones", "wallets", "watches"}
 
 _TOKEN_RE = re.compile(
-    r"₹[\d,]+(?:\.\d+)?k?|\d+(?:\.\d+)?k|[A-Za-z0-9]+(?:'[A-Za-z]+)?(?:-[A-Za-z0-9]+)*"
+    r"₹[\d,]+(?:\.\d+)?k?|\d+(?:\.\d+)?k?|[A-Za-z0-9]+(?:'[A-Za-z]+)?(?:-[A-Za-z0-9]+)*"
 )
 _COMMA_NUM_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
 _K_NUM_RE = re.compile(r"\d+(?:\.\d+)?k")
-_DIGITS_RE = re.compile(r"\d+")
+_DIGITS_RE = re.compile(r"\d+(?:\.\d+)?")
 
 
 def _tokenize_with_raw(text):
-    """Tokenize preserving apostrophes/₹/k-suffixes and returning (lower_tok, raw_tok)."""
+    """Tokenize preserving apostrophes/₹/decimals/k-suffixes and returning (lower_tok, raw_tok)."""
     raw_toks = _TOKEN_RE.findall(text)
     out = []
     for rt in raw_toks:
@@ -309,28 +338,29 @@ def _parse_number_phrase(toks, idx):
         num_s = t[1:].replace(",", "")
         if num_s.endswith("k"):
             return int(round(float(num_s[:-1]) * 1000)), idx + 1, True
-        return int(float(num_s)), idx + 1, True
+        return int(round(float(num_s))), idx + 1, True
 
     if _K_NUM_RE.fullmatch(t):
         return int(round(float(t[:-1]) * 1000)), idx + 1, True
 
     if _DIGITS_RE.fullmatch(t):
-        val = int(t)
+        is_decimal = "." in t
+        val_num = float(t) if is_decimal else int(t)
         j = idx + 1
         if j < n and toks[j] in THOUSAND_WORDS:
-            val *= 1000
+            scaled = int(round(val_num * 1000))
             j += 1
-            if j < n and (toks[j] in NUMBER_WORDS or _DIGITS_RE.fullmatch(toks[j])):
+            if not is_decimal and j < n and (toks[j] in NUMBER_WORDS or _DIGITS_RE.fullmatch(toks[j])):
                 sub_val, j2, _ = _parse_number_phrase(toks, j)
                 if sub_val is not None and 100 <= sub_val < 1000:
-                    val += sub_val
+                    scaled += sub_val
                     j = j2
-            return val, j, True
+            return scaled, j, True
         if j < n and toks[j] in HUNDRED_WORDS:
-            val *= 100
-            j += 1
-            return val, j, True
-        return val, j, val >= 100
+            return int(round(val_num * 100)), j + 1, True
+        if is_decimal:
+            return None, idx, False
+        return val_num, j, val_num >= 100
 
     if t in FRAC_PREFIX_OFFSETS and idx + 1 < n and toks[idx + 1] in NUMBER_WORDS:
         base = NUMBER_WORDS[toks[idx + 1]] + FRAC_PREFIX_OFFSETS[t]
@@ -378,6 +408,40 @@ def _parse_number_phrase(toks, idx):
     return total, j, (has_scale or total >= 100)
 
 
+def _is_negated(toks, i):
+    """Detect explicit local negation immediately preceding token index i."""
+    if i >= 1 and toks[i - 1] in {"not", "except", "without", "excluding"}:
+        return True
+    if i >= 2 and tuple(toks[i - 2:i]) in {
+        ("don't", "want"), ("dont", "want"),
+        ("don't", "need"), ("dont", "need"),
+        ("do", "not"), ("no", "more"),
+    }:
+        return True
+    if i >= 3 and tuple(toks[i - 3:i]) in {("do", "not", "want"), ("do", "not", "need")}:
+        return True
+    return False
+
+
+def _is_min_price_context(toks, i, j):
+    """Return True if number at toks[i:j] expresses a lower bound (min_price) or range start."""
+    n = len(toks)
+    prev2 = set(toks[max(0, i - 2):i])
+    if prev2 & {"above", "over", "min", "minimum", "exceeding", "beyond"}:
+        return True
+    if i >= 2 and tuple(toks[i - 2:i]) in {("at", "least"), ("greater", "than"), ("starting", "from"), ("starting", "at")}:
+        return True
+    if i >= 2 and tuple(toks[i - 2:i]) == ("more", "than"):
+        if i < 3 or toks[i - 3] not in {"not", "no"}:
+            return True
+    # Range start: "between X and Y" or "from X to Y"
+    if "between" in set(toks[max(0, i - 3):i]) and j < n and toks[j] in {"and", "to"}:
+        return True
+    if i >= 1 and toks[i - 1] == "from" and j < n and toks[j] == "to":
+        return True
+    return False
+
+
 class Agent:
     def __init__(self, tools, commit_threshold=0.85, stability_words=1, max_early_searches=4):
         self.tools = tools
@@ -394,6 +458,7 @@ class Agent:
 
         # O(1) first-token phrase index, sorted longest-first within each bucket
         self.phrase_index = {}
+        self.single_fuzzy_index = {}  # first_char -> list[(word, field, canon)]
         all_phrases = []
         for k, v in CATEGORY_SYNONYMS.items():
             all_phrases.append((tuple(k.split()), "category", v))
@@ -406,6 +471,9 @@ class Agent:
         all_phrases.sort(key=lambda x: len(x[0]), reverse=True)
         for p_toks, field, canon in all_phrases:
             self.phrase_index.setdefault(p_toks[0], []).append((p_toks, len(p_toks), field, canon))
+            if len(p_toks) == 1 and len(p_toks[0]) >= 4 and p_toks[0].isalpha():
+                w = p_toks[0]
+                self.single_fuzzy_index.setdefault(w[0], []).append((w, field, canon))
 
         self.start("")
 
@@ -427,6 +495,28 @@ class Agent:
             self.search_cache[key] = self.tools.search("", filters, k=5)
         return self.search_cache[key]
 
+    def _fuzzy_lookup(self, token):
+        if len(token) < 4 or not token.isalpha() or token in NON_ATTRIBUTE_WORDS:
+            return None
+        candidates = self.single_fuzzy_index.get(token[0])
+        if not candidates:
+            return None
+        best_score = 0.0
+        best_matches = set()
+        for word, field, canon in candidates:
+            if abs(len(word) - len(token)) > 2:
+                continue
+            score = SequenceMatcher(None, token, word).ratio()
+            if score >= 0.82:
+                if score > best_score:
+                    best_score = score
+                    best_matches = {(field, canon)}
+                elif score == best_score:
+                    best_matches.add((field, canon))
+        if len(best_matches) == 1:
+            return next(iter(best_matches))
+        return None
+
     def _extract_filters(self, words):
         text = " ".join(words)
         text_norm = _COMMA_NUM_RE.sub("", text)
@@ -440,12 +530,26 @@ class Agent:
         i = 0
         while i < n:
             t = toks[i]
+
+            # Explicit reset: "any brand", "any colour", "any size", "any budget"
+            if t == "any" and i + 1 < n and toks[i + 1] in ANY_FIELD_RESET:
+                for k in ANY_FIELD_RESET[toks[i + 1]]:
+                    filters.pop(k, None)
+                i += 2
+                last_filter_end = i
+                continue
+
+            # 1. Exact phrase match (category, colour, multi-word size, brand)
             matched = False
             bucket = self.phrase_index.get(t)
             if bucket:
                 for p_toks, plen, field, canon in bucket:
                     if i + plen <= n and tuple(toks[i:i + plen]) == p_toks:
-                        filters[field] = canon
+                        if _is_negated(toks, i):
+                            if filters.get(field) == canon:
+                                filters.pop(field, None)
+                        else:
+                            filters[field] = canon
                         i += plen
                         last_filter_end = i
                         matched = True
@@ -453,17 +557,24 @@ class Agent:
             if matched:
                 continue
 
+            # 2. Single-word alphabetic sizes
             rt = raw_toks[i]
             if t in SIZE_SINGLE_WORD:
                 prev_t = toks[i - 1] if i > 0 else ""
                 next_t = toks[i + 1] if i + 1 < n else ""
                 has_size_context = prev_t in SIZE_CUES or next_t in SIZE_CUES or prev_t == "in"
                 if t not in {"s", "m", "l"} or has_size_context or rt in {"S", "M", "L"}:
-                    filters["size"] = SIZE_SINGLE_WORD[t]
+                    canon_size = SIZE_SINGLE_WORD[t]
+                    if _is_negated(toks, i):
+                        if filters.get("size") == canon_size:
+                            filters.pop("size", None)
+                    else:
+                        filters["size"] = canon_size
                     i += 1
                     last_filter_end = i
                     continue
 
+            # 3. Numbers -> price bounds vs numeric size
             val, j, is_price = _parse_number_phrase(toks, i)
             if val is not None:
                 prev_one = toks[i - 1] if i > 0 else ""
@@ -477,12 +588,28 @@ class Agent:
                     prev_toks = set(toks[max(0, i - 2):i])
                     next_toks = set(toks[j:min(n, j + 2)])
                     if (is_price or (prev_toks & PRICE_PREFIX_CUES) or (next_toks & PRICE_POSTFIX_CUES)) and val >= 100:
-                        filters["max_price"] = val
+                        if _is_min_price_context(toks, i, j):
+                            filters["min_price"] = val
+                        else:
+                            filters["max_price"] = val
                         last_filter_end = j
                     elif str(val) in (NUMERIC_SHOE_SIZES | NUMERIC_WAIST_SIZES) and not is_price:
                         filters["size"] = str(val)
                         last_filter_end = j
                 i = j
+                continue
+
+            # 4. Conservative typo fallback for unseen misspellings (e.g. "blak sneekers")
+            fuzzy = self._fuzzy_lookup(t)
+            if fuzzy:
+                field, canon = fuzzy
+                if _is_negated(toks, i):
+                    if filters.get(field) == canon:
+                        filters.pop(field, None)
+                else:
+                    filters[field] = canon
+                i += 1
+                last_filter_end = i
                 continue
 
             i += 1
@@ -514,7 +641,10 @@ class Agent:
         if toks_stable < self.stability_words:
             return 0.45
 
-        n_filters = sum(1 for k in ("category", "colour", "size", "brand", "max_price") if filters.get(k) is not None)
+        n_filters = sum(
+            1 for k in ("category", "colour", "size", "brand", "max_price", "min_price")
+            if filters.get(k) is not None
+        )
         tail_words = toks[max(0, ntoks - toks_stable):]
         in_closing = any(w in CLOSING_CUES for w in tail_words)
 
@@ -537,7 +667,10 @@ class Agent:
             return False
         if toks and toks[-1] in PENDING_MODIFIERS:
             return False
-        n_filters = sum(1 for k in ("category", "colour", "size", "brand", "max_price") if filters.get(k) is not None)
+        n_filters = sum(
+            1 for k in ("category", "colour", "size", "brand", "max_price", "min_price")
+            if filters.get(k) is not None
+        )
         if n_filters >= 3:
             return True
         if filters.get("brand") and n_filters >= 2:
@@ -581,7 +714,7 @@ class Agent:
         if hits:
             return hits[0]["product_id"]
 
-        for drop in ("max_price", "size", "brand", "colour", "category"):
+        for drop in ("min_price", "max_price", "size", "brand", "colour", "category"):
             if drop in filters:
                 relaxed = dict(filters)
                 relaxed.pop(drop, None)

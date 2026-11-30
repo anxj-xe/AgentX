@@ -60,11 +60,16 @@ def stream_request(title, text, delay=0.12, max_early_searches=4):
             time.sleep(delay)
 
     final_id = agent.finish() or (committed_at[1] if committed_at else None)
+    # Direct search() below is for demo display only (printing title/price);
+    # Agent itself looks up products strictly via counted tools.search() calls.
     product = next((p for p in search("", {}, k=2000) if p["product_id"] == final_id), None)
     print(f"{'-' * 72}")
     if committed_at:
         early = len(words) - committed_at[0]
-        print(f"  Early commit at word {committed_at[0]}/{len(words)} ({early} words early): {committed_at[1]}")
+        if early > 0:
+            print(f"  Early commit at word {committed_at[0]}/{len(words)} ({early} words early): {committed_at[1]}")
+        else:
+            print(f"  Committed on final word {committed_at[0]}/{len(words)}: {committed_at[1]}")
     else:
         print("  Waited safely for full request before committing.")
     if product:

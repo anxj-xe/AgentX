@@ -1,4 +1,4 @@
-"""Unit tests for unseen paraphrases, corrections, code-mixing, and search budget."""
+"""Unit tests for unseen paraphrases, corrections, negations, price bounds, typos, and search budget."""
 import unittest
 from agent import Agent
 from evaluate import Tools
@@ -43,6 +43,46 @@ class TestAnticipatoryAgent(unittest.TestCase):
         self.assertEqual(f3.get("max_price"), 1750)
         self.assertEqual(f3.get("size"), "L")
 
+    def test_negations_and_slot_resets(self):
+        _, _, f1, _ = run_stream("black sneakers not blue")
+        self.assertEqual(f1.get("colour"), "black")
+        self.assertEqual(f1.get("category"), "sneakers")
+
+        _, _, f2, _ = run_stream("Pacevo shoes, no not Pacevo, any brand")
+        self.assertNotIn("brand", f2)
+
+        _, _, f3, _ = run_stream("shirt in black actually I don't want black")
+        self.assertNotIn("colour", f3)
+
+        _, _, f4, _ = run_stream("kurta under 1500, actually any budget is fine")
+        self.assertNotIn("max_price", f4)
+        self.assertNotIn("min_price", f4)
+
+    def test_spaced_k_and_price_ranges(self):
+        _, _, f1, _ = run_stream("sneakers under 2 k please")
+        self.assertEqual(f1.get("max_price"), 2000)
+
+        _, _, f2, _ = run_stream("sneakers under 1.5 k")
+        self.assertEqual(f2.get("max_price"), 1500)
+
+        _, _, f3, _ = run_stream("watch above 2000")
+        self.assertEqual(f3.get("min_price"), 2000)
+        self.assertNotIn("max_price", f3)
+
+        _, _, f4, _ = run_stream("watch between 1000 and 3000")
+        self.assertEqual(f4.get("min_price"), 1000)
+        self.assertEqual(f4.get("max_price"), 3000)
+
+        _, _, f5, _ = run_stream("sandals not more than 800")
+        self.assertEqual(f5.get("max_price"), 800)
+        self.assertNotIn("min_price", f5)
+
+    def test_typo_tolerance(self):
+        _, _, filters, _ = run_stream("blak sneekers under 4000")
+        self.assertEqual(filters.get("colour"), "black")
+        self.assertEqual(filters.get("category"), "sneakers")
+        self.assertEqual(filters.get("max_price"), 4000)
+
     def test_no_wrong_commit_on_late_correction(self):
         final, commits, filters, _ = run_stream(
             "I want Loomsy navy blue sneakers size 7 under 4500. sorry, I meant size 8 for my brother"
@@ -60,7 +100,6 @@ class TestAnticipatoryAgent(unittest.TestCase):
             "hi I want Loomsy navy sneakers within 4500 size 7 in blue sorry navy for my dad please",
             max_early_searches=1,
         )
-        # At most 1 early search + 1 final lookup (cached if filters unchanged)
         self.assertLessEqual(searches, 2)
 
 
