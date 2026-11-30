@@ -295,6 +295,9 @@ NON_ATTRIBUTE_WORDS = {
     "color", "waist", "number", "chahiye", "milega", "dikhao", "bhaiya", "mujhe",
     "mere", "liye", "aapke", "paas", "wala", "matlab", "nahi", "saadhe", "hazaar",
     "rupees", "rupaye", "dont", "don't", "except", "without", "over", "least",
+    "shorts", "trousers", "pants", "coat", "boots", "heels", "socks", "scarf",
+    "belt", "gloves", "suit", "blazer", "sweater", "cardigan", "leggings",
+    "chinos", "cargo",
 }
 
 # Size compatibility schemas (grounded in catalogue.csv's 16 categories)
@@ -410,15 +413,16 @@ def _parse_number_phrase(toks, idx):
 
 def _is_negated(toks, i):
     """Detect explicit local negation immediately preceding token index i."""
-    if i >= 1 and toks[i - 1] in {"not", "except", "without", "excluding"}:
+    k = i - 1 if i >= 1 and toks[i - 1] in {"a", "an", "the", "any"} else i
+    if k >= 1 and toks[k - 1] in {"not", "except", "without", "excluding"}:
         return True
-    if i >= 2 and tuple(toks[i - 2:i]) in {
+    if k >= 2 and tuple(toks[k - 2:k]) in {
         ("don't", "want"), ("dont", "want"),
         ("don't", "need"), ("dont", "need"),
         ("do", "not"), ("no", "more"),
     }:
         return True
-    if i >= 3 and tuple(toks[i - 3:i]) in {("do", "not", "want"), ("do", "not", "need")}:
+    if k >= 3 and tuple(toks[k - 3:k]) in {("do", "not", "want"), ("do", "not", "need")}:
         return True
     return False
 
@@ -426,13 +430,22 @@ def _is_negated(toks, i):
 def _is_min_price_context(toks, i, j):
     """Return True if number at toks[i:j] expresses a lower bound (min_price) or range start."""
     n = len(toks)
+    if i >= 2 and toks[i - 2] in {"not", "no", "nothing"} and toks[i - 1] in {"above", "over", "exceeding", "beyond"}:
+        return False
+    if (
+        i >= 3
+        and toks[i - 3] in {"not", "no", "nothing"}
+        and toks[i - 2] in {"above", "over", "exceeding", "beyond"}
+        and toks[i - 1] in {"rs", "rs.", "rupees", "inr"}
+    ):
+        return False
     prev2 = set(toks[max(0, i - 2):i])
     if prev2 & {"above", "over", "min", "minimum", "exceeding", "beyond"}:
         return True
     if i >= 2 and tuple(toks[i - 2:i]) in {("at", "least"), ("greater", "than"), ("starting", "from"), ("starting", "at")}:
         return True
     if i >= 2 and tuple(toks[i - 2:i]) == ("more", "than"):
-        if i < 3 or toks[i - 3] not in {"not", "no"}:
+        if i < 3 or toks[i - 3] not in {"not", "no", "nothing"}:
             return True
     # Range start: "between X and Y" or "from X to Y"
     if "between" in set(toks[max(0, i - 3):i]) and j < n and toks[j] in {"and", "to"}:

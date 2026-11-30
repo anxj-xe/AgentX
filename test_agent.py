@@ -54,6 +54,10 @@ class TestAnticipatoryAgent(unittest.TestCase):
         _, _, f3, _ = run_stream("shirt in black actually I don't want black")
         self.assertNotIn("colour", f3)
 
+        _, _, f3b, _ = run_stream("I don't want a black jacket")
+        self.assertEqual(f3b.get("category"), "jackets")
+        self.assertNotIn("colour", f3b)
+
         _, _, f4, _ = run_stream("kurta under 1500, actually any budget is fine")
         self.assertNotIn("max_price", f4)
         self.assertNotIn("min_price", f4)
@@ -77,11 +81,20 @@ class TestAnticipatoryAgent(unittest.TestCase):
         self.assertEqual(f5.get("max_price"), 800)
         self.assertNotIn("min_price", f5)
 
+        for phrase in ("watch not above 2000", "watch not over 2000", "watch nothing above 2000"):
+            _, _, f6, _ = run_stream(phrase)
+            self.assertEqual(f6.get("max_price"), 2000, msg=phrase)
+            self.assertNotIn("min_price", f6, msg=phrase)
+
     def test_typo_tolerance(self):
         _, _, filters, _ = run_stream("blak sneekers under 4000")
         self.assertEqual(filters.get("colour"), "black")
         self.assertEqual(filters.get("category"), "sneakers")
         self.assertEqual(filters.get("max_price"), 4000)
+
+        _, _, f_noncat, _ = run_stream("white shorts")
+        self.assertEqual(f_noncat.get("colour"), "white")
+        self.assertNotIn("category", f_noncat)
 
     def test_no_wrong_commit_on_late_correction(self):
         final, commits, filters, _ = run_stream(

@@ -15,4 +15,4 @@ Built in **pure Python standard library** with zero external runtime dependencie
 - **Accuracy (public dev set):** `1.000` (`1.000` on `plain`, `correction`, `late_constraint`, and `code_mixed`).
 - **Wrong Commits:** `0` across all `300` requests.
 - **Earliness:** `1.03` words early on average (`7.3%` vs. `16.3%` oracle ceiling), with `1.24` searches/request.
-- **Latency & Cost:** **`0.23 ms/word`** average (`1.59 ms` p95) on a single CPU core and **`$0.00` inference/API cost**. At scale (**1 million shopping sessions/day**, ~15 words each = 15M token events), CPU compute is under **~1.0 CPU-hour/day (~$0.05/day)**—orders of magnitude cheaper and ~1,000x faster per word than streaming LLM-per-token agents.
+- **Latency & Cost:** **`0.23 ms/word`** average (`1.59 ms` p95) on a single CPU core and **`$0.00` inference/API cost**. At scale (**1 million shopping sessions/day**, ~15 words each = 15M token events), CPU compute is under **~1.0 CPU-hour/day (~$0.05/day)** with zero external LLM API overhead.
